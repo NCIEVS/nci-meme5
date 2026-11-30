@@ -8,7 +8,7 @@ import {
   RouterLink,
   RouterLinkActive
 } from '@angular/router';
-import { finalize, map, of, switchMap } from 'rxjs';
+import { finalize, map, Observable, of, switchMap } from 'rxjs';
 
 import { ProjectContextService } from '../../core/navigation/project-context.service';
 import { NotificationService } from '../../core/notifications/notification.service';
@@ -16,6 +16,7 @@ import { DialogComponent } from '../../shared/dialog/dialog.component';
 import { IconComponent, MemeIconName } from '../../shared/icon/icon.component';
 import { OperationalApiService } from '../operations/operational-api.service';
 import { WorkflowApiService } from './workflow-api.service';
+import { WorkflowTrackingRecord } from './workflow.models';
 import {
   buildContentPfs,
   buildContentSearchPfs
@@ -96,6 +97,7 @@ interface EditWorkbenchContext {
   isChecklist?: string | null;
   projectId?: string | null;
   recordId?: string | null;
+  recordsQuery?: string | null;
   terminology?: string | null;
   terminologyId?: string | null;
   type?: string | null;
@@ -430,6 +432,7 @@ export class EditWorkbenchComponent implements OnInit {
       isChecklist: queryParams.get('isChecklist'),
       projectId: queryParams.get('projectId'),
       recordId: queryParams.get('recordId'),
+      recordsQuery: queryParams.get('recordsQuery'),
       terminology: queryParams.get('terminology'),
       terminologyId: queryParams.get('terminologyId') ?? queryParams.get('id'),
       type: queryParams.get('type'),
@@ -1724,51 +1727,82 @@ export class EditWorkbenchComponent implements OnInit {
   protected goNext(): void {
     const context = this.selectedContext();
     const projectId = this.projectId();
-    if (!context?.worklistId || !projectId) return;
+    if (!context?.worklistId || !projectId || this.loadingNext()) return;
 
+    this.loadingNext.set(true);
+    this.findNextWorkflowRecord(context, projectId)
+      .pipe(finalize(() => this.loadingNext.set(false)))
+      .subscribe({
+        next: (record) => this.navigateToNextRecord(record),
+        error: () => this.notifications.error('Could not load next concept.')
+      });
+  }
+
+  private findNextWorkflowRecord(
+    context: EditWorkbenchContext,
+    projectId: number,
+    startIndex = 0,
+    foundCurrent = false
+  ): Observable<WorkflowTrackingRecord | null | undefined> {
     const worklistId = Number(context.worklistId);
     const recordId = Number(context.recordId);
     const isChecklist = context.isChecklist === 'true';
-
-    this.loadingNext.set(true);
+    const pfs = buildContentPfs(1, 1000, 'clusterId', true, context.recordsQuery ?? '');
+    pfs.startIndex = startIndex;
     const source$ = isChecklist
-      ? this.workflowApi.findTrackingRecordsForChecklist(projectId, worklistId, buildContentPfs(1, 1000, 'clusterId', true, ''))
-      : this.workflowApi.findTrackingRecordsForWorklist(projectId, worklistId, buildContentPfs(1, 1000, 'clusterId', true, ''));
+      ? this.workflowApi.findTrackingRecordsForChecklist(projectId, worklistId, pfs)
+      : this.workflowApi.findTrackingRecordsForWorklist(projectId, worklistId, pfs);
 
-    source$.pipe(finalize(() => this.loadingNext.set(false))).subscribe({
-      next: (resp) => {
+    return source$.pipe(
+      switchMap((resp): Observable<WorkflowTrackingRecord | null | undefined> => {
         const records = resp.records ?? resp.objects ?? [];
-        const idx = records.findIndex((r) => r.id === recordId);
-        if (idx < 0) return;
-        if (idx >= records.length - 1) {
-          window.alert(NO_MORE_WORKLIST_CLUSTERS_MESSAGE);
-          return;
-        }
-        const nextRecord = records[idx + 1];
-        const nextConceptId = nextRecord.concepts?.[0]?.id;
-        if (!nextConceptId) return;
+        const idx = foundCurrent ? -1 : records.findIndex((r) => r.id === recordId);
+        const nextRecord = foundCurrent ? records[0] : idx >= 0 ? records[idx + 1] : undefined;
+        if (nextRecord) return of(nextRecord);
 
-        // Update Angular's hash-route params and discard the previous concept's CUI.
-        void this.router.navigate([], {
-          relativeTo: this.route,
-          queryParamsHandling: 'merge',
-          queryParams: {
-            componentId: String(nextConceptId),
-            recordId: String(nextRecord.id),
-            terminologyId: null,
-            id: null
-          }
-        });
-      },
-      error: () => this.notifications.error('Could not load next concept.')
+        const hasCurrent = foundCurrent || idx >= 0;
+        const nextStartIndex = startIndex + records.length;
+        if (records.length && nextStartIndex < (resp.totalCount ?? 0)) {
+          return this.findNextWorkflowRecord(context, projectId, nextStartIndex, hasCurrent);
+        }
+
+        return of(hasCurrent ? null : undefined);
+      })
+    );
+  }
+
+  private navigateToNextRecord(record: WorkflowTrackingRecord | null | undefined): void {
+    if (record === undefined) {
+      this.notifications.error('The current cluster is no longer in the matching records.');
+      return;
+    }
+    if (record === null) {
+      window.alert(NO_MORE_WORKLIST_CLUSTERS_MESSAGE);
+      return;
+    }
+    const nextConceptId = record.concepts?.[0]?.id;
+    if (!nextConceptId) return;
+
+    // Keep the cluster filter while replacing the previous concept's identifiers.
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParamsHandling: 'merge',
+      queryParams: {
+        componentId: String(nextConceptId),
+        recordId: String(record.id),
+        terminologyId: null,
+        id: null
+      }
     });
   }
 
   protected goApproveNext(): void {
     const concept = this.loadedConcept();
+    const context = this.selectedContext();
     const projectId = this.projectId();
     const lastModified = this.conceptLastModified();
-    if (!concept?.id || !projectId || !lastModified || this.loadingConcept()) return;
+    if (!concept?.id || !context?.worklistId || !projectId || !lastModified ||
+        this.loadingConcept() || this.loadingNext()) return;
 
     const request: EditApproveConceptRequest = {
       activityId: this.workbenchActivityId(),
@@ -1777,8 +1811,15 @@ export class EditWorkbenchComponent implements OnInit {
       overrideWarnings: false,
       projectId
     };
-    this.mutationApi.approveConcept(request).subscribe({
-      next: (result) => {
+    this.loadingNext.set(true);
+    // Resolve the successor before approval can remove this record from an N/R filter.
+    this.findNextWorkflowRecord(context, projectId).pipe(
+      switchMap((nextRecord) => this.mutationApi.approveConcept(request).pipe(
+        map((result) => ({ nextRecord, result }))
+      )),
+      finalize(() => this.loadingNext.set(false))
+    ).subscribe({
+      next: ({ nextRecord, result }) => {
         if (validationBlocksCommit(result)) {
           window.alert(conceptApprovalValidationMessage(result));
           return;
@@ -1788,7 +1829,7 @@ export class EditWorkbenchComponent implements OnInit {
           return;
         }
         this.broadcastConceptApproved(concept.id!);
-        this.goNext();
+        this.navigateToNextRecord(nextRecord);
       },
       error: (error: unknown) => window.alert(conceptApprovalRequestErrorMessage(error))
     });

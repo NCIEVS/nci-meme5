@@ -59,9 +59,9 @@ describe('Edit workbench navigation', () => {
     }).as('approve');
   });
 
-  function visitWorkbench(extraParams = ''): void {
+  function visitWorkbench(extraParams = '', workbench = 'semantic-types'): void {
     cy.visit(
-      `/#/edit/semantic-types?type=CONCEPT&terminology=NCIMTH&version=latest&terminologyId=C123&componentId=123&projectId=3&recordId=1&worklistId=22&activityId=${activityId}${extraParams}`,
+      `/#/edit/${workbench}?type=CONCEPT&terminology=NCIMTH&version=latest&terminologyId=C123&componentId=123&projectId=3&recordId=1&worklistId=22&activityId=${activityId}${extraParams}`,
       {
         onBeforeLoad(window) {
           window.localStorage.setItem('user', JSON.stringify({
@@ -135,6 +135,130 @@ describe('Edit workbench navigation', () => {
     cy.get('@records.all').should('have.length', 0);
   });
 
+  it('passes the active Clusters query from Edit into its dialogs', () => {
+    cy.intercept('GET', '/umls-server-rest/metadata/terminology/current', {
+      terminologies: [{ terminology: 'NCIMTH', version: 'latest', current: true }]
+    });
+    cy.intercept('GET', '/umls-server-rest/metadata/precedence/NCIMTH/latest', {
+      precedence: { keyValuePairs: [] }
+    });
+    cy.intercept('GET', '/umls-server-rest/report/concept/123?projectId=3', {
+      body: 'Foreign body test concept report'
+    });
+    cy.intercept('POST', '/umls-server-rest/workflow/worklist/available*', { totalCount: 0 });
+    cy.intercept('POST', '/umls-server-rest/workflow/worklist/done*', { totalCount: 0 });
+    cy.intercept('POST', '/umls-server-rest/workflow/checklist/find*', { totalCount: 0 });
+    cy.intercept('POST', '/umls-server-rest/workflow/worklist/assigned*', {
+      worklists: [{ id: 22, name: activityId }], totalCount: 1
+    });
+    cy.intercept('POST', '/umls-server-rest/security/user/preferences/update', (request) => {
+      request.reply(request.body);
+    });
+    cy.intercept('POST', '/umls-server-rest/workflow/worklist/22/records?projectId=3', (request) => {
+      const matches = request.body.queryRestriction ? [records[0], records[2]] : records;
+      request.reply({ records: matches, totalCount: matches.length });
+    });
+
+    cy.visit('/#/edit', {
+      onBeforeLoad(window) {
+        window.localStorage.setItem('user', JSON.stringify({
+          applicationRole: 'USER', authToken: 'TEST', userName: 'editor',
+          projectRoleMap: { '3': 'AUTHOR' },
+          userPreferences: { lastProjectId: 3, lastProjectRole: 'AUTHOR', properties: {} }
+        }));
+        cy.stub(window, 'open').as('openDialog');
+      }
+    });
+    cy.contains('.wl-left tr', activityId).click();
+    cy.get('input[placeholder="Filter clusters…"]').type('foreign');
+    cy.get('select[title="Filter by record status"]').select('N');
+    cy.contains('.wl-right td', '123').click();
+    cy.contains('button', /^STY$/).should('not.be.disabled').click();
+    cy.contains('button', /^Atoms$/).click();
+    cy.get('@openDialog').should('have.been.calledTwice').then((stub: any) => {
+      for (const call of stub.getCalls()) {
+        const params = new URLSearchParams(new URL(call.args[0]).hash.split('?')[1]);
+        expect(params.get('recordsQuery')).to.equal('workflowStatus:N* AND foreign');
+        expect(params.get('recordId')).to.equal('1');
+        expect(params.get('worklistId')).to.equal('22');
+      }
+      return cy.visit(stub.firstCall.args[0]);
+    });
+    cy.contains('.styw-concept', 'Foreign body in test site 123').should('be.visible');
+    cy.contains('button', 'Approve/Next').should('not.be.disabled').click();
+    cy.wait('@approve');
+    expectConcept(789, 3);
+  });
+
+  for (const workbench of ['semantic-types', 'atoms']) {
+    for (const action of ['Next', 'Approve/Next']) {
+      it(`keeps ${workbench} ${action} within the filtered clusters`, () => {
+        const filtered = [records[0], records[2]];
+        cy.intercept('POST', '/umls-server-rest/workflow/worklist/22/records?projectId=3', (request) => {
+          expect(request.body.queryRestriction).to.equal('foreign');
+          expect(request.body.sortField).to.equal('clusterId');
+          expect(request.body.ascending).to.equal(true);
+          request.reply({ records: filtered, totalCount: filtered.length });
+        }).as('filteredRecords');
+
+        visitWorkbench('&recordsQuery=foreign', workbench);
+        cy.contains('button', new RegExp(`^${action}$`)).click();
+        cy.wait('@filteredRecords');
+        if (action === 'Approve/Next') cy.wait('@approve');
+        expectConcept(789, 3);
+        cy.location('hash').should('include', 'recordsQuery=foreign');
+
+        const alert = cy.stub().as('filteredEnd');
+        cy.on('window:alert', alert);
+        cy.contains('button', /^Next$/).click();
+        cy.wait('@filteredRecords');
+        cy.get('@filteredEnd').should('have.been.calledOnceWith', 'No more clusters in the worklist.');
+        expectConcept(789, 3);
+      });
+    }
+  }
+
+  it('preserves a checklist text and status filter when approval removes the current match', () => {
+    const query = 'workflowStatus:N* AND foreign';
+    let approved = false;
+    cy.intercept('POST', '/umls-server-rest/workflow/checklist/22/records?projectId=3', (request) => {
+      expect(request.body.queryRestriction).to.equal(query);
+      const filtered = approved ? [records[2]] : [records[0], records[2]];
+      request.reply({ objects: filtered, totalCount: filtered.length });
+    }).as('filteredChecklist');
+    cy.intercept('POST', '/umls-server-rest/meta/concept/approve*', (request) => {
+      approved = true;
+      request.reply({ valid: true, errors: [], warnings: [] });
+    }).as('filteredApproval');
+
+    visitWorkbench(`&isChecklist=true&recordsQuery=${encodeURIComponent(query)}`);
+    cy.contains('button', 'Approve/Next').click();
+    cy.wait('@filteredApproval');
+    expectConcept(789, 3);
+    cy.location().should((location) => {
+      const params = new URLSearchParams(location.hash.split('?')[1]);
+      expect(params.get('recordsQuery')).to.equal(query);
+      expect(params.get('isChecklist')).to.equal('true');
+    });
+    cy.get('@records.all').should('have.length', 0);
+  });
+
+  it('continues across response pages without dropping the cluster filter', () => {
+    cy.intercept('POST', '/umls-server-rest/workflow/worklist/22/records?projectId=3', (request) => {
+      expect(request.body.queryRestriction).to.equal('foreign');
+      // Short pages exercise finding the current record on a later page, then crossing a boundary.
+      const pages = [[{ id: 90, clusterId: 0 }], [records[0]], [records[2]]];
+      request.reply({ records: pages[request.body.startIndex], totalCount: 3 });
+    }).as('pagedMatches');
+
+    visitWorkbench('&recordsQuery=foreign');
+    cy.contains('button', /^Next$/).click();
+    cy.wait('@pagedMatches').its('request.body.startIndex').should('equal', 0);
+    cy.wait('@pagedMatches').its('request.body.startIndex').should('equal', 1);
+    cy.wait('@pagedMatches').its('request.body.startIndex').should('equal', 2);
+    expectConcept(789, 3);
+  });
+
   for (const validation of [
     { valid: false, errors: ['Approval blocked.'], warnings: [] },
     { valid: true, errors: [], warnings: ['Approval needs review.'] }
@@ -149,7 +273,7 @@ describe('Edit workbench navigation', () => {
       cy.get('@validationAlert').should('have.been.calledOnce');
       cy.contains('.styw-concept', 'Foreign body in test site 123').should('be.visible');
       cy.location('hash').should('include', 'recordId=1');
-      cy.get('@records.all').should('have.length', 0);
+      cy.get('@records.all').should('have.length', 1);
     });
   }
 });
