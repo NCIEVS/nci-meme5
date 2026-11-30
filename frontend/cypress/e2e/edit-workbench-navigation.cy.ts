@@ -139,6 +139,12 @@ describe('Edit workbench navigation', () => {
     cy.intercept('GET', '/umls-server-rest/metadata/terminology/current', {
       terminologies: [{ terminology: 'NCIMTH', version: 'latest', current: true }]
     });
+    cy.intercept('GET', '/umls-server-rest/metadata/precedence/NCIMTH/latest', {
+      precedence: { keyValuePairs: [] }
+    });
+    cy.intercept('GET', '/umls-server-rest/report/concept/123?projectId=3', {
+      body: 'Foreign body test concept report'
+    });
     cy.intercept('POST', '/umls-server-rest/workflow/worklist/available*', { totalCount: 0 });
     cy.intercept('POST', '/umls-server-rest/workflow/worklist/done*', { totalCount: 0 });
     cy.intercept('POST', '/umls-server-rest/workflow/checklist/find*', { totalCount: 0 });
@@ -176,8 +182,9 @@ describe('Edit workbench navigation', () => {
         expect(params.get('recordId')).to.equal('1');
         expect(params.get('worklistId')).to.equal('22');
       }
-      cy.visit(stub.firstCall.args[0]);
+      return cy.visit(stub.firstCall.args[0]);
     });
+    cy.contains('.styw-concept', 'Foreign body in test site 123').should('be.visible');
     cy.contains('button', 'Approve/Next').should('not.be.disabled').click();
     cy.wait('@approve');
     expectConcept(789, 3);
