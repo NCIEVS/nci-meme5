@@ -4238,6 +4238,7 @@ export class ContentComponent implements OnInit {
       isChecklist: this.worklistMode() === 'Checklists' ? 'true' : '',
       projectId: this.projectId() === null ? '' : String(this.projectId()),
       recordId: this.selectedRecord()?.id ? String(this.selectedRecord()!.id!) : '',
+      recordsQuery: this.recordsPfs().queryRestriction ?? '',
       terminology: component.terminology || this.terminology(),
       terminologyId: component.terminologyId || '',
       type,
