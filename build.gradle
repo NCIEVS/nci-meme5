@@ -290,9 +290,6 @@ tasks.register('frontendInstall', Exec) {
     commandLine npmExecutable, 'install'
     inputs.files file("$frontendDir/package.json"), file("$frontendDir/package-lock.json")
     outputs.dir file("$frontendDir/node_modules")
-    onlyIf {
-        !file("$frontendDir/node_modules").exists()
-    }
 }
 
 tasks.register('frontendBuild', Exec) {
