@@ -37,7 +37,9 @@ The root `Makefile` wraps the same commands with `make frontend-*` targets.
 The focused edit workbench navigation regression tests use mocked API responses
 and require only the frontend dev server. They cover STY and Atoms Next and
 Approve/Next, filtered clusters, checklists, paging, the end of a worklist, and
-approval validation that blocks navigation:
+approval validation that blocks navigation. They also check automatic first-concept
+selection and report loading for multi-concept clusters, including page boundaries
+and restoring a saved selection:
 
 ```bash
 npm run e2e -- --spec cypress/e2e/edit-workbench-navigation.cy.ts --config trashAssetsBeforeRuns=false
@@ -47,3 +49,6 @@ Workbench navigation updates the concept and tracking record in the Angular
 hash route while preserving the project, activity, worklist, and cluster filter
 context. Approve/Next finds the next matching cluster before approval so it also
 works when approval removes the current cluster from a status filter.
+
+Loading a cluster selects its first listed concept and opens its report. Returning
+to a saved worklist selection restores the previously selected concept instead.
