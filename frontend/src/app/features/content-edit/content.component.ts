@@ -6924,7 +6924,10 @@ export class ContentComponent implements OnInit {
           }
         }
 
-        this.selectSoleConceptIfNeeded(loadedConcepts);
+        const firstConcept = loadedConcepts[0];
+        if (firstConcept) {
+          this.selectConceptFromList(firstConcept);
+        }
       },
       error: () => {}
     });

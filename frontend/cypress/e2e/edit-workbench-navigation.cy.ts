@@ -92,6 +92,47 @@ describe('Edit workbench navigation', () => {
     });
   }
 
+  function visitEdit(properties: Record<string, unknown> = {}): void {
+    cy.intercept('GET', '/umls-server-rest/metadata/terminology/current', {
+      terminologies: [{ terminology: 'NCIMTH', version: 'latest', current: true }]
+    });
+    cy.intercept('GET', '/umls-server-rest/metadata/precedence/NCIMTH/latest', {
+      precedence: { keyValuePairs: [] }
+    });
+    cy.intercept('GET', '/umls-server-rest/report/concept/*?projectId=3', (request) => {
+      const id = new URL(request.url).pathname.split('/').pop();
+      request.reply(`<p>Report for concept ${id}</p>`);
+    }).as('report');
+    cy.intercept('POST', '/umls-server-rest/workflow/worklist/available*', { totalCount: 0 });
+    cy.intercept('POST', '/umls-server-rest/workflow/worklist/done*', { totalCount: 0 });
+    cy.intercept('POST', '/umls-server-rest/workflow/checklist/find*', {
+      checklists: [{ id: 22, name: activityId }], totalCount: 1
+    });
+    cy.intercept('POST', '/umls-server-rest/workflow/worklist/assigned*', {
+      worklists: [{ id: 22, name: activityId }], totalCount: 1
+    });
+    cy.intercept('POST', '/umls-server-rest/security/user/preferences/update', (request) => {
+      request.reply(request.body);
+    });
+    cy.visit('/#/edit', {
+      onBeforeLoad(window) {
+        window.localStorage.setItem('user', JSON.stringify({
+          applicationRole: 'USER', authToken: 'TEST', userName: 'editor',
+          projectRoleMap: { '3': 'AUTHOR' },
+          userPreferences: { lastProjectId: 3, lastProjectRole: 'AUTHOR', properties }
+        }));
+        cy.stub(window, 'open').as('openDialog');
+      }
+    });
+  }
+
+  function expectSelectedConceptReport(id: number): void {
+    cy.get('.concept-list-wrap tbody tr.selected').should('have.length', 1)
+      .find('td').first().should('have.text', String(id));
+    cy.contains('.crp-report-html', `Report for concept ${id}`).should('be.visible');
+    cy.contains('button', /^Rels$/).should('not.be.disabled');
+  }
+
   it('advances repeatedly within the STY screen and reports the end of the worklist', () => {
     visitWorkbench('&id=C123');
     cy.contains('button', /^Next$/).click();
@@ -136,39 +177,12 @@ describe('Edit workbench navigation', () => {
   });
 
   it('passes the active Clusters query from Edit into its dialogs', () => {
-    cy.intercept('GET', '/umls-server-rest/metadata/terminology/current', {
-      terminologies: [{ terminology: 'NCIMTH', version: 'latest', current: true }]
-    });
-    cy.intercept('GET', '/umls-server-rest/metadata/precedence/NCIMTH/latest', {
-      precedence: { keyValuePairs: [] }
-    });
-    cy.intercept('GET', '/umls-server-rest/report/concept/123?projectId=3', {
-      body: 'Foreign body test concept report'
-    });
-    cy.intercept('POST', '/umls-server-rest/workflow/worklist/available*', { totalCount: 0 });
-    cy.intercept('POST', '/umls-server-rest/workflow/worklist/done*', { totalCount: 0 });
-    cy.intercept('POST', '/umls-server-rest/workflow/checklist/find*', { totalCount: 0 });
-    cy.intercept('POST', '/umls-server-rest/workflow/worklist/assigned*', {
-      worklists: [{ id: 22, name: activityId }], totalCount: 1
-    });
-    cy.intercept('POST', '/umls-server-rest/security/user/preferences/update', (request) => {
-      request.reply(request.body);
-    });
     cy.intercept('POST', '/umls-server-rest/workflow/worklist/22/records?projectId=3', (request) => {
       const matches = request.body.queryRestriction ? [records[0], records[2]] : records;
       request.reply({ records: matches, totalCount: matches.length });
     });
 
-    cy.visit('/#/edit', {
-      onBeforeLoad(window) {
-        window.localStorage.setItem('user', JSON.stringify({
-          applicationRole: 'USER', authToken: 'TEST', userName: 'editor',
-          projectRoleMap: { '3': 'AUTHOR' },
-          userPreferences: { lastProjectId: 3, lastProjectRole: 'AUTHOR', properties: {} }
-        }));
-        cy.stub(window, 'open').as('openDialog');
-      }
-    });
+    visitEdit();
     cy.contains('.wl-left tr', activityId).click();
     cy.get('input[placeholder="Filter clusters…"]').type('foreign');
     cy.get('select[title="Filter by record status"]').select('N');
@@ -189,6 +203,67 @@ describe('Edit workbench navigation', () => {
     cy.wait('@approve');
     expectConcept(789, 3);
   });
+
+  for (const action of ['Next', 'Approve/Next']) {
+    it(`selects the first concept and report in a multi-concept cluster after ${action}`, () => {
+      const clusters = [
+        { id: 1, clusterId: 1, concepts: [{ id: 123 }, { id: 321 }] },
+        { id: 2, clusterId: 2, concepts: [{ id: 789 }, { id: 456 }] }
+      ];
+      cy.intercept('POST', '/umls-server-rest/workflow/worklist/22/records?projectId=3', {
+        records: clusters, totalCount: clusters.length
+      });
+      // The first listed concept should win even if another concept loads sooner.
+      cy.intercept('GET', '/umls-server-rest/content/concept/789?projectId=3', (request) => {
+        request.on('response', (response) => {
+          response.setDelay(150);
+        });
+      });
+      visitEdit();
+      cy.contains('.wl-left tr', activityId).click();
+      cy.contains('.wl-right td', '123').click();
+      cy.contains('.concept-list-wrap tr', 'Foreign body in test site 321').should('be.visible');
+
+      if (action === 'Next') {
+        for (const id of [123, 321]) {
+          cy.contains('.concept-list-wrap tr', `Foreign body in test site ${id}`).click();
+          cy.contains('button', /^Approve$/).should('not.be.disabled').click();
+          cy.wait('@approve').its('request.url').should('include', `conceptId=${id}`);
+        }
+      }
+      cy.contains('button', new RegExp(`^${action}$`)).should('not.be.disabled').click();
+      cy.get('.concept-list-wrap tbody tr').first().find('td').first().should('have.text', '789');
+      expectSelectedConceptReport(789);
+      cy.get('@approve.all').should('have.length', 2);
+      cy.contains('.concept-list-wrap tr', 'Foreign body in test site 456').click();
+      expectSelectedConceptReport(456);
+    });
+  }
+
+  for (const mode of ['Assigned', 'Checklists']) {
+    it(`selects the first concept after Next crosses a ${mode === 'Assigned' ? 'worklist' : 'checklist'} page`, () => {
+      const firstPage = Array.from({ length: 10 }, (_, index) => ({
+        id: index + 1, clusterId: index + 1,
+        concepts: index === 9 ? [{ id: 123 }, { id: 321 }] : [{ id: 1000 + index }]
+      }));
+      const nextCluster = { id: 11, clusterId: 11, concepts: [{ id: 789 }, { id: 456 }] };
+      cy.intercept('POST', /\/umls-server-rest\/workflow\/(worklist|checklist)\/22\/records\?projectId=3$/, (request) => {
+        const matches = request.body.startIndex === 0 ? firstPage : [nextCluster];
+        request.reply({ records: matches, totalCount: 11 });
+      }).as('clusterPage');
+      visitEdit({
+        worklistModeTab: mode, editWorklist: 22, editRecord: 10, editConcept: 321,
+        editRecordPaging: JSON.stringify({ page: 1, pageSize: 10 })
+      });
+      // Returning to a worklist must still restore a previously selected non-first concept.
+      expectSelectedConceptReport(321);
+      cy.wait('@clusterPage').its('request.body.startIndex').should('equal', 0);
+      cy.contains('button', /^Next$/).click();
+      cy.wait('@clusterPage').its('request.body.startIndex').should('equal', 10);
+      expectSelectedConceptReport(789);
+      cy.get('.wl-right .selected-row').first().find('td').first().should('have.text', '11');
+    });
+  }
 
   for (const workbench of ['semantic-types', 'atoms']) {
     for (const action of ['Next', 'Approve/Next']) {
