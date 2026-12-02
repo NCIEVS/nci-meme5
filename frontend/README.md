@@ -14,10 +14,12 @@ The default Angular proxy forwards `/umls-server-rest/**` to
 
 ## Commands
 
-The workspace pins a local Node 24 dev dependency for Angular CLI commands
-because Angular 20 supports Node `^20.19.0 || ^22.12.0 || ^24.0.0`. The local
-`node` package keeps `npm start` and `npm run build` stable even if the shell's
-default Node is newer.
+The workspace pins Node 24.22.1 as a local dev dependency for Angular CLI
+commands. Build hosts must use Node 22.23.4 or later in the 22.x line, or
+24.22.1 or later in the 24.x line. These minimum versions include the fix for
+the [Node.js Brotli vulnerability, CVE-2026-111497](https://nodejs.org/en/blog/vulnerability/october-2026-security-releases).
+The local `node` package keeps `npm start` and `npm run build` stable even if
+the shell's default Node is newer.
 
 ```bash
 npm install
@@ -33,6 +35,18 @@ runners fail to start when launched from shells that inherit that VS Code/Codex
 environment variable.
 
 The root `Makefile` wraps the same commands with `make frontend-*` targets.
+
+After pulling a Node version change, run `npm install` (or `npm ci`) in this
+directory to replace an existing project-local runtime. Verify it with
+`./node_modules/.bin/node --version`; updating the system Node alone does not
+replace this copy. Gradle's `frontendInstall` task also refreshes dependencies
+when `package.json` or `package-lock.json` changes.
+
+Node runs the frontend build, development server, and test tooling. WAR packaging
+copies the compiled browser assets into `ui20/`; it does not package the Node
+runtime or `node_modules`. Server remediation must also inventory system Node
+installations, user/version-manager installations, build checkouts, and container
+images, then restart any services still running an older runtime.
 
 The focused edit workbench navigation regression tests use mocked API responses
 and require only the frontend dev server. They cover STY and Atoms Next and
