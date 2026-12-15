@@ -146,3 +146,9 @@ The scripts use `$SETENV` when it is set, or
 the `process_executions` row until the report reaches a terminal state. It only
 continues to workflow-bin regeneration and service restart after the report
 finishes successfully.
+
+The Thursday Daily Editing Report is followed by a Weekly Editing Report in the
+same process execution, using the existing report recipients. The weekly tally
+covers Friday through Thursday in the daily report's timezone (UTC on MEME-EDIT).
+It includes records at the opening Friday midnight and stops just before the
+following Friday midnight. Nightly maintenance waits for both reports.

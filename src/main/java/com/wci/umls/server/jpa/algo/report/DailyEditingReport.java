@@ -3,10 +3,16 @@
  */
 package com.wci.umls.server.jpa.algo.report;
 
+import java.time.DayOfWeek;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -60,24 +66,75 @@ public class DailyEditingReport extends AbstractReportAlgorithm {
   /* see superclass */
   @Override
   public void compute() throws Exception {
-    logInfo("Generating daily editing report");
+    final Instant runTime = Instant.now();
+    final ZoneId reportZone =
+        ConfigUtility.DATE_YYYYMMDD.getTimeZone().toZoneId();
+    for (final ReportPeriod period : ReportPeriod.forRun(runTime, reportZone)) {
+      generateReport(period, reportZone, Date.from(runTime));
+    }
+  }
+
+  /**
+   * A half-open editing report window in the daily report's calendar.
+   * @param start inclusive report date
+   * @param end exclusive report date
+   */
+  record ReportPeriod(LocalDate start, LocalDate end) {
+
+    /**
+     * Adds a weekly period when the daily report covers Thursday.
+     * @param runTime report run time
+     * @param reportZone timezone used to determine the report date
+     * @return the report periods in execution order
+     */
+    static List<ReportPeriod> forRun(Instant runTime, ZoneId reportZone) {
+      final LocalDate end = LocalDate.ofInstant(runTime, reportZone);
+      final LocalDate reportDate = end.minusDays(1);
+      final ReportPeriod daily = new ReportPeriod(reportDate, end);
+      if (reportDate.getDayOfWeek() == DayOfWeek.THURSDAY) {
+        return List.of(daily, new ReportPeriod(end.minusWeeks(1), end));
+      }
+      return List.of(daily);
+    }
+
+    /**
+     * Indicates whether the period spans a week.
+     * @return true for the weekly period
+     */
+    boolean isWeekly() {
+      return start.plusDays(1).isBefore(end);
+    }
+  }
+
+  /**
+   * Builds and sends the editing tally for the specified reporting period.
+   * @param period the reporting period
+   * @param reportZone timezone used by the reporting period
+   * @param generatedAt the report run time
+   * @throws Exception if the report cannot be generated
+   */
+  private void generateReport(ReportPeriod period, ZoneId reportZone,
+    Date generatedAt) throws Exception {
+    final boolean weekly = period.isWeekly();
+    final String reportName =
+        weekly ? "Weekly Editing Report" : "Daily Editing Report";
+    final String periodLabel = weekly ? "this week" : "this day";
+    final Date startDate =
+        Date.from(period.start().atStartOfDay(reportZone).toInstant());
+    final Date endDate =
+        Date.from(period.end().atStartOfDay(reportZone).toInstant());
+    final LocalDate lastDay = period.end().minusDays(1);
+
+    logInfo("Generating " + reportName.toLowerCase(Locale.ROOT));
     logInfo("  email = " + getEmail());
     try {
       final StringBuilder report = new StringBuilder();
 
-      final Long start = new Date().getTime();
-      final Date yesterday =
-          ConfigUtility.DATE_YYYYMMDD.parse(ConfigUtility.DATE_YYYYMMDD
-              .format(new Date(start - 24 * 3600 * 1000)));
-      final Date today = ConfigUtility.DATE_YYYYMMDD
-          .parse(ConfigUtility.DATE_YYYYMMDD.format(new Date(start)));
-
       Query query =
           getEntityManager().createQuery("select m from MolecularActionJpa m "
               + "where lastModified >= :startDate and lastModified < :endDate");
-      query.setParameter("startDate", yesterday);
-      // TODO: query.setParameter("endDate", today);
-      query.setParameter("endDate", today);
+      query.setParameter("startDate", startDate);
+      query.setParameter("endDate", endDate);
       @SuppressWarnings("unchecked")
       final List<MolecularAction> actions = query.getResultList();
       // int[] - total, approvals, rels, stys, splits, merges
@@ -162,21 +219,26 @@ public class DailyEditingReport extends AbstractReportAlgorithm {
       // --------------------------------------------
       // For more detail, follow this link to the EMS
       report.append("<html><body><pre>").append("\n");
-      report.append("EMS v3 Daily Editing Report for " + yesterday)
-          .append("\n");
+      report.append("EMS v3 " + reportName + " for ");
+      if (weekly) {
+        report.append(period.start()).append(" through ").append(lastDay)
+            .append(" (" + reportZone + ")");
+      } else {
+        report.append(startDate);
+      }
+      report.append("\n");
       report.append("Database : " + PropertyUtility.getProperties()
           .getProperty("jakarta.persistence.jdbc.url").replaceAll("\\?.*", ""))
           .append("\n");
-      report.append("Time now: " + new Date(start)).append("\n");
+      report.append("Time now: " + generatedAt).append("\n");
       report.append("\n");
-      report
-          .append(
-              "Concepts Approved this day: " + actionStats.get("APPROVE")[1])
-          .append("\n");
+      report.append("Concepts Approved " + periodLabel + ": "
+          + actionStats.get("APPROVE")[1]).append("\n");
       report.append(
           "                  Distinct: " + conceptStats.get("APPROVE").size())
           .append("\n");
-      report.append("Number of actions this day: " + actionCt).append("\n\n");
+      report.append("Number of actions " + periodLabel + ": " + actionCt)
+          .append("\n\n");
       report.append(
           "Shown below are editing statistics for each authority.  The E-{initials}\n");
       report.append(
@@ -220,23 +282,22 @@ public class DailyEditingReport extends AbstractReportAlgorithm {
           from = config.getProperty("mail.smtp.user");
         }
         try {
-          ConfigUtility.sendEmail(
-              "MEME Daily Editing Report - "
-                  + ConfigUtility.DATE_YYYYMMDD.format(yesterday),
-              from, getEmail(), report.toString(), config);
+          final String subject = "MEME " + reportName + " - "
+              + (weekly ? "Week Ending " : "")
+              + DateTimeFormatter.BASIC_ISO_DATE.format(lastDay);
+          ConfigUtility.sendEmail(subject, from, getEmail(), report.toString(),
+              config);
         } catch (Exception e) {
           e.printStackTrace();
           // do nothing - this just means email couldn't be sent
         }
       }
       logInfo("  report = \n\n" + report);
-      logInfo("Finished daily editing report");
-
+      logInfo("Finished " + reportName.toLowerCase(Locale.ROOT));
     } catch (Exception e) {
       logError("Unexpected problem - " + e.getMessage());
       throw e;
     }
-
   }
 
   /* see superclass */
