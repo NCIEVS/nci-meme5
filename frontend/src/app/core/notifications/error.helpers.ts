@@ -16,7 +16,8 @@ export function shouldReportGlobalHttpError(url: string): boolean {
     /\/security\/authenticate(?:\/|$)/,
     /\/meta\/concept\/approve(?:\/|$)/,
     /\/meta\/relationship\/add(?:\/|$)/,
-    /\/meta\/relationships\/add(?:\/|$)/
+    /\/meta\/relationships\/add(?:\/|$)/,
+    /\/workflow\/bin\/regenerate\/jobs(?:\/|$)/
   ].some((ignoredPath) => ignoredPath.test(path));
 }
 

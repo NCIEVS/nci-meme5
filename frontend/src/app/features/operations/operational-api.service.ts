@@ -29,6 +29,7 @@ import {
   TrackingRecord,
   WorkflowBin,
   WorkflowBinDefinition,
+  WorkflowBinRegenerationJob,
   WorkflowConfig,
   WorkflowEpoch,
   WorkflowAction,
@@ -611,16 +612,25 @@ export class OperationalApiService {
     });
   }
 
-  clearWorkflowBins(projectId: number, type: string): Observable<void> {
-    return this.http.post<void>(`${this.baseUrl}/workflow/bin/clear/all`, '', {
-      params: new HttpParams().set('projectId', projectId).set('type', type)
-    });
+  startWorkflowBinRegeneration(
+    projectId: number,
+    type: string
+  ): Observable<WorkflowBinRegenerationJob> {
+    return this.http.post<WorkflowBinRegenerationJob>(
+      `${this.baseUrl}/workflow/bin/regenerate/jobs`,
+      '',
+      { params: new HttpParams().set('projectId', projectId).set('type', type) }
+    );
   }
 
-  regenerateWorkflowBins(projectId: number, type: string): Observable<void> {
-    return this.http.post<void>(`${this.baseUrl}/workflow/bin/regenerate/all`, '', {
-      params: new HttpParams().set('projectId', projectId).set('type', type)
-    });
+  getWorkflowBinRegenerationStatus(
+    projectId: number,
+    id: string
+  ): Observable<WorkflowBinRegenerationJob> {
+    return this.http.get<WorkflowBinRegenerationJob>(
+      `${this.baseUrl}/workflow/bin/regenerate/jobs/${id}`,
+      { params: new HttpParams().set('projectId', projectId) }
+    );
   }
 
   regenerateWorkflowBin(

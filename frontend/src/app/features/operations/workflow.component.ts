@@ -1,8 +1,12 @@
 import { NgClass, NgTemplateOutlet } from '@angular/common';
-import { Component, computed, inject, OnDestroy, OnInit, signal } from '@angular/core';
+import { HttpErrorResponse } from '@angular/common/http';
+import { Component, computed, DestroyRef, inject, OnDestroy, OnInit, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import {
   concatMap,
+  exhaustMap,
+  filter,
   finalize,
   forkJoin,
   interval,
@@ -10,7 +14,12 @@ import {
   Observable,
   of,
   range,
+  retry,
   Subscription,
+  take,
+  tap,
+  throwError,
+  timer,
   toArray
 } from 'rxjs';
 
@@ -53,6 +62,7 @@ import {
   TrackingRecordConcept,
   WorkflowBin,
   WorkflowBinDefinition,
+  WorkflowBinRegenerationJob,
   WorkflowConfig,
   WorkflowEpoch,
   WorkflowAction,
@@ -175,6 +185,7 @@ export class WorkflowComponent implements OnInit, OnDestroy {
   private readonly api = inject(OperationalApiService);
   private readonly auth = inject(AuthService);
   private readonly contentApi = inject(ContentEditApiService);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly notifications = inject(NotificationService);
   private readonly projectContext = inject(ProjectContextService);
   private readonly workflowLiveUpdates = inject(WorkflowLiveUpdateService);
@@ -262,6 +273,8 @@ export class WorkflowComponent implements OnInit, OnDestroy {
     signal<'initialize' | 'update' | null>(null);
   protected readonly binRegenerationElapsedSeconds = signal(0);
   protected readonly binRegenerationPolling = signal(false);
+  protected readonly bulkRegenerationState = signal<WorkflowBinRegenerationJob['state'] | null>(null);
+  private readonly lastSuccessfulBinRegeneration = signal<{ projectId: number; type: string } | null>(null);
   protected readonly draggingWorkflowBinDefinitionId = signal<number | null>(null);
   protected readonly regeneratingBinId = signal<number | null>(null);
   protected readonly regeneratingBins = signal(false);
@@ -472,12 +485,24 @@ export class WorkflowComponent implements OnInit, OnDestroy {
   protected readonly binRegenerationRunning = computed(
     () => this.regeneratingBins() || this.regeneratingBinId() !== null
   );
+  protected readonly binRegenerationSucceeded = computed(() => {
+    const result = this.lastSuccessfulBinRegeneration();
+    return result !== null && result.projectId === this.projectId()
+      && result.type === this.selectedConfigType();
+  });
   protected readonly binRegenerationProgressText = computed(() => {
     const elapsedSeconds = this.binRegenerationElapsedSeconds();
+    const elapsed = elapsedSeconds ? ` (${elapsedSeconds} sec)` : '';
 
-    return elapsedSeconds
-      ? `Refreshing bins every 5 seconds while regeneration runs (${elapsedSeconds} sec).`
-      : 'Refreshing bins every 5 seconds while regeneration runs.';
+    if (this.regeneratingBins()) {
+      const state = this.bulkRegenerationState();
+      const message = state === 'QUEUED'
+        ? 'Waiting to regenerate workflow bins'
+        : 'Regenerating workflow bins';
+      return `${message}${elapsed}.`;
+    }
+
+    return `Refreshing bins every 5 seconds while regeneration runs${elapsed}.`;
   });
   protected readonly workflowBinQueryProgressText = computed(() => {
     const elapsedSeconds = this.workflowBinQueryTestElapsedSeconds();
@@ -1867,24 +1892,48 @@ export class WorkflowComponent implements OnInit, OnDestroy {
       return;
     }
 
+    this.lastSuccessfulBinRegeneration.set(null);
     this.regeneratingBins.set(true);
     this.startBinRegenerationProgressPolling();
     this.api
-      .clearWorkflowBins(projectId, type)
+      .startWorkflowBinRegeneration(projectId, type)
       .pipe(
-        concatMap(() => this.api.regenerateWorkflowBins(projectId, type)),
+        tap((job) => this.bulkRegenerationState.set(job.state)),
+        concatMap((job) => timer(0, 2000).pipe(
+          exhaustMap(() => this.api.getWorkflowBinRegenerationStatus(projectId, job.id).pipe(
+            retry({
+              count: 3,
+              delay: (error: HttpErrorResponse) => [0, 502, 503, 504].includes(error.status)
+                ? timer(2000)
+                : throwError(() => error)
+            })
+          )),
+          tap((status) => this.bulkRegenerationState.set(status.state)),
+          filter((status) => status.state === 'SUCCEEDED' || status.state === 'FAILED'),
+          take(1)
+        )),
+        takeUntilDestroyed(this.destroyRef),
         finalize(() => {
           this.regeneratingBins.set(false);
+          this.bulkRegenerationState.set(null);
           this.stopBinRegenerationProgressPolling();
         })
       )
       .subscribe({
-        next: () => {
-          this.notifications.success('Workflow bins regenerated.');
-          this.loadBins(type);
+        next: (job) => {
+          if (job.state === 'SUCCEEDED') {
+            this.lastSuccessfulBinRegeneration.set({ projectId, type });
+          } else {
+            this.notifications.error('Workflow bin regeneration failed.');
+          }
+          if (this.projectId() === projectId && this.selectedConfigType() === type) {
+            this.loadBins(type);
+          }
         },
         error: () => {
-          this.notifications.error('Workflow bins could not be regenerated.');
+          this.notifications.error(this.bulkRegenerationState()
+            ? 'Workflow bin regeneration status is unavailable.'
+            : 'Could not confirm that workflow bin regeneration started.');
         }
       });
   }
@@ -1940,6 +1989,7 @@ export class WorkflowComponent implements OnInit, OnDestroy {
       return;
     }
 
+    this.lastSuccessfulBinRegeneration.set(null);
     this.regeneratingBinId.set(bin.id);
     this.startBinRegenerationProgressPolling();
     this.api
@@ -3955,7 +4005,7 @@ export class WorkflowComponent implements OnInit, OnDestroy {
         Math.max(1, Math.round((Date.now() - startedAt) / 1000))
       );
 
-      if ((tick + 1) % 5 !== 0) {
+      if (this.regeneratingBins() || (tick + 1) % 5 !== 0) {
         return;
       }
 

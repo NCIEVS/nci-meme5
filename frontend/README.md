@@ -66,3 +66,15 @@ works when approval removes the current cluster from a status filter.
 
 Loading a cluster selects its first listed concept and opens its report. Returning
 to a saved worklist selection restores the previously selected concept instead.
+
+The workflow bin test verifies that **Regenerate Bins** starts a background job,
+keeps checking its status after a transient gateway timeout, and refreshes the
+bins when the job finishes. The test uses mocked API responses.
+
+```bash
+npm run e2e -- --spec cypress/e2e/workflow-bin-regeneration.cy.ts --config trashAssetsBeforeRuns=false
+```
+
+The MEME server tracks each bulk regeneration job and its result in memory.
+Starting the same regeneration while a job is queued or running returns the
+active job for that project and workflow configuration.

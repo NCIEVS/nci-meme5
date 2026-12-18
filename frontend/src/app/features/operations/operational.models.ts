@@ -147,6 +147,11 @@ export interface ProcessExecution extends ProcessConfig {
   workId?: string | null;
 }
 
+export interface WorkflowBinRegenerationJob {
+  id: string;
+  state: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
+}
+
 export interface WorkflowBinDefinition {
   autofix?: string | null;
   description?: string | null;

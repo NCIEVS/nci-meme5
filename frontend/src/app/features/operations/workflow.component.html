@@ -205,9 +205,13 @@
           </div>
           @if (binRegenerationPolling()) {
             <p class="empty" role="status">
-              <span class="status-pill running">Regenerating</span>
+              <span class="status-pill running">
+                {{ bulkRegenerationState() === 'QUEUED' ? 'Queued' : 'Regenerating' }}
+              </span>
               <span>{{ binRegenerationProgressText() }}</span>
             </p>
+          } @else if (binRegenerationSucceeded()) {
+            <p class="empty" role="status">Workflow bins regenerated.</p>
           }
           <div class="table-wrap">
             @if (bins().length) {

@@ -4316,26 +4316,23 @@ describe('Angular 20 shell', () => {
     cy.intercept(
       {
         method: 'POST',
-        pathname: '/umls-server-rest/workflow/bin/clear/all',
+        pathname: '/umls-server-rest/workflow/bin/regenerate/jobs',
         query: {
           projectId: '5',
           type: 'MUTUALLY_EXCLUSIVE'
         }
       },
-      {}
-    ).as('clearWorkflowBins');
+      { statusCode: 202, body: { id: 'regeneration-job', state: 'QUEUED' } }
+    ).as('regenerateWorkflowBins');
 
     cy.intercept(
       {
-        method: 'POST',
-        pathname: '/umls-server-rest/workflow/bin/regenerate/all',
-        query: {
-          projectId: '5',
-          type: 'MUTUALLY_EXCLUSIVE'
-        }
+        method: 'GET',
+        pathname: '/umls-server-rest/workflow/bin/regenerate/jobs/regeneration-job',
+        query: { projectId: '5' }
       },
-      {}
-    ).as('regenerateWorkflowBins');
+      { id: 'regeneration-job', state: 'SUCCEEDED' }
+    ).as('binRegenerationStatus');
 
     cy.intercept(
       'GET',
@@ -5054,7 +5051,7 @@ describe('Angular 20 shell', () => {
     cy.get('section[aria-labelledby="workflow-bins-title"]').within(() => {
       cy.contains('button', 'Regenerate Bins').click();
     });
-    cy.wait(['@clearWorkflowBins', '@regenerateWorkflowBins', '@workflowBins']);
+    cy.wait(['@regenerateWorkflowBins', '@binRegenerationStatus', '@workflowBins']);
     cy.contains('Workflow bins regenerated.').should('be.visible');
     cy.get('section[aria-labelledby="workflow-bins-title"]').within(() => {
       cy.contains('button', 'Add Bin').click();

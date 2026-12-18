@@ -26,6 +26,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.stream.Collectors;
 
 import com.wci.umls.server.jpa.model.AlgorithmConfigJpa;
@@ -118,15 +120,21 @@ import com.wci.umls.server.services.SecurityService;
 import com.wci.umls.server.services.WorkflowService;
 import com.wci.umls.server.services.handlers.WorkflowActionHandler;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.config.ConfigurableBeanFactory;
 import org.springframework.context.annotation.Scope;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -153,12 +161,26 @@ public class WorkflowServiceRestImpl extends RootServiceRestImpl implements Work
   /** The security service. */
   private SecurityService securityService;
 
+  private final WorkflowBinRegenerationJobs regenerationJobs;
+
   /**
    * Instantiates an empty {@link WorkflowServiceRestImpl}.
    *
    * @throws Exception the exception
    */
   public WorkflowServiceRestImpl() throws Exception {
+    this(null);
+  }
+
+  /**
+   * Instantiates the workflow controller with the background regeneration service.
+   *
+   * @param regenerationJobs the workflow bin jobs
+   * @throws Exception if the security service cannot be initialized
+   */
+  @Autowired
+  public WorkflowServiceRestImpl(WorkflowBinRegenerationJobs regenerationJobs) throws Exception {
+    this.regenerationJobs = regenerationJobs;
     securityService = new SecurityServiceJpa();
   }
 
@@ -1263,50 +1285,116 @@ public class WorkflowServiceRestImpl extends RootServiceRestImpl implements Work
     throws Exception {
     Logger.getLogger(getClass()).info("RESTful call (Workflow): /bin/regenerate/all " + type);
 
-    // Only one user can regenerate bins at a time
-    synchronized (LOCK) {
-      // Instantiate services
-      final ProcessService processService = new ProcessServiceJpa();
+    final String userName = authorizeBinRegeneration(projectId, authToken);
+    try {
+      synchronized (LOCK) {
+        runBinRegeneration(projectId, type, authToken, userName);
+      }
+    } catch (Exception e) {
+      handleException(e, "trying to regenerate bins");
+    }
+  }
+
+  /** Starts regeneration or returns the active job for this project and type. */
+  @RequestMapping(value = "/bin/regenerate/jobs", method = RequestMethod.POST)
+  @ResponseStatus(HttpStatus.ACCEPTED)
+  @Operation(summary = "Start workflow bin regeneration in the background")
+  public WorkflowBinRegenerationJobs.Status startBinRegeneration(
+    @RequestParam("projectId") Long projectId, @RequestParam("type") String type,
+    @Parameter(hidden = true) @RequestHeader(value = "Authorization", required = false) String authToken)
+    throws Exception {
+    final String userName = authorizeBinRegeneration(projectId, authToken);
+    try {
+      return regenerationJobs.start(projectId, type, markRunning -> {
+        synchronized (LOCK) {
+          markRunning.run();
+          runBinRegeneration(projectId, type, authToken, userName);
+        }
+      });
+    } catch (RejectedExecutionException e) {
+      throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+          "Workflow bin regeneration is temporarily unavailable.", e);
+    }
+  }
+
+  /** Returns the state of a background regeneration for the authorized project. */
+  @RequestMapping(value = "/bin/regenerate/jobs/{id}", method = RequestMethod.GET)
+  @Operation(summary = "Get workflow bin regeneration status")
+  public ResponseEntity<WorkflowBinRegenerationJobs.Status> getBinRegenerationStatus(
+    @RequestParam("projectId") Long projectId, @PathVariable("id") UUID id,
+    @Parameter(hidden = true) @RequestHeader(value = "Authorization", required = false) String authToken)
+    throws Exception {
+    authorizeBinRegeneration(projectId, authToken);
+    final WorkflowBinRegenerationJobs.Status status = regenerationJobs.get(projectId, id);
+    if (status == null) {
+      throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Workflow bin regeneration job not found.");
+    }
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(status);
+  }
+
+  private String authorizeBinRegeneration(Long projectId, String authToken) throws Exception {
+    try {
+      final WorkflowService workflowService = new WorkflowServiceJpa();
+      try {
+        return authorizeProject(workflowService, projectId, securityService, authToken,
+            "regenerate workflow bins", UserRole.AUTHOR);
+      } finally {
+        workflowService.close();
+      }
+    } catch (LocalException e) {
+      handleException(e, "trying to authorize workflow bin regeneration");
+      return null;
+    } finally {
+      securityService.close();
+    }
+  }
+
+  private static void runBinRegeneration(Long projectId, String type, String authToken,
+    String userName) throws Exception {
+    final ProcessService processService = new ProcessServiceJpa();
+    try {
       final RepartitionAlgorithm algorithm = new RepartitionAlgorithm();
       try {
-
-        // Authorize project role, get userName
-        final String userName = authorizeProject(algorithm, projectId, securityService, authToken,
-            "stamping worklist", UserRole.AUTHOR);
         final Project project = algorithm.getProject(projectId);
-
-        // Lookup workflow config
+        if (project == null) {
+          throw new LocalException("No project found for id " + projectId);
+        }
         final WorkflowConfig workflowConfig = algorithm.getWorkflowConfig(project, type);
+        if (workflowConfig == null) {
+          throw new LocalException("No workflow configuration found for type " + type);
+        }
 
-        // Set up and run the algorithm
         final Properties algoProperties = new Properties();
         algoProperties.put("type", type);
         algoProperties.put("UIRun", "true");
         algorithm.setProperties(algoProperties);
         algorithm.setLastModifiedBy(userName);
-
-        processService.executeSingleAlgorithm(algorithm, project);
-
-        // TODO question what would correct objectId be?
-        // Websocket notification
         final ChangeEvent event = new ChangeEventJpa("RegenerateBins", authToken, "BINS",
             workflowConfig.getId(), getProjectInfo(project));
-        sendChangeEvent(userName, event);
 
-      } catch (Exception e) {
         try {
-          algorithm.rollback();
-        } catch (Exception e2) {
-          // n/a, if this fails algo is already rolled back.
+          processService.executeSingleAlgorithm(algorithm, project);
+        } catch (Exception e) {
+          try {
+            algorithm.rollback();
+          } catch (Exception rollbackException) {
+            e.addSuppressed(rollbackException);
+          }
+          throw e;
         }
-        handleException(e, "trying to regenerate bins");
+
+        try {
+          sendChangeEvent(userName, event);
+        } catch (Exception e) {
+          Logger.getLogger(WorkflowServiceRestImpl.class)
+              .warn("Could not notify clients of completed workflow bin regeneration", e);
+        }
       } finally {
         algorithm.close();
-        processService.close();
-        securityService.close();
       }
+    } finally {
+      processService.close();
     }
-
   }
 
   /* see superclass */
@@ -3404,8 +3492,7 @@ public class WorkflowServiceRestImpl extends RootServiceRestImpl implements Work
    * @return the project info
    * @throws Exception the exception
    */
-  @SuppressWarnings("static-method")
-  private ComponentInfo getProjectInfo(Project project) throws Exception {
+  private static ComponentInfo getProjectInfo(Project project) throws Exception {
     return new ComponentInfoJpa(project.getId(), project.getTerminology(), null, null,
         project.getName(), IdType.PROJECT);
   }
