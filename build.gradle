@@ -99,14 +99,22 @@ ext {
     jerseyVersion          = '4.0.2'
     jacksonVersion         = '2.21.7'
     toolsJacksonVersion    = '3.1.7'
+    guavaVersion           = '33.7.2-jre'
     mysqlConnectorVersion  = '9.7.0'
 }
 
+// Keep embedded Tomcat on a patched 11.x release until Boot manages it.
+ext['tomcat.version'] = '11.0.30'
 ext['jackson-2-bom.version'] = jacksonVersion
 ext['jackson-bom.version'] = toolsJacksonVersion
 ext['httpcore5.version'] = httpCore5Version
 // SpotBugs 4.10.x requires the Strings API while analyzing Java 25 bytecode.
 ext['commons-lang3.version'] = '3.20.0'
+
+// Checkstyle also brings Guava; cover analysis tools as well as the application.
+configurations.configureEach {
+    resolutionStrategy.force "com.google.guava:guava:${guavaVersion}"
+}
 
 // ── Dependencies ───────────────────────────────────────────────────────────────
 dependencies {
@@ -182,7 +190,7 @@ dependencies {
     implementation 'net.sourceforge.owlapi:owlapi-impl:3.4.3'
 
     // Miscellaneous utilities
-    implementation 'com.google.guava:guava:31.1-jre'
+    implementation "com.google.guava:guava:${guavaVersion}"
     implementation 'org.reflections:reflections:0.9.10'
 
     // Classifiers / Reasoners
