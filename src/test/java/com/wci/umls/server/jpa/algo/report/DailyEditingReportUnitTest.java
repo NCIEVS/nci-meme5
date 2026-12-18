@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.Test;
 
@@ -42,6 +43,28 @@ public class DailyEditingReportUnitTest {
     assertEquals(period("2026-12-25", "2027-01-01"), first.get(1));
     assertEquals(period("2027-01-01", "2027-01-08"), next.get(1));
     assertEquals(first.get(1).end(), next.get(1).start());
+  }
+
+  /** Weekly percentages use the total number of approval actions. */
+  @Test
+  public void weeklySharesMatchTheReportedApprovalCounts() {
+    assertEquals(Map.of("E-CFC", 967, "E-GSC", 33),
+        WeeklyApprovalPercentages.roundToTenths(Map.of("E-CFC", 619, "E-GSC", 21)));
+  }
+
+  /** The displayed shares total 100.0% even when rounding produces a remainder. */
+  @Test
+  public void weeklySharesDistributeRoundingRemainders() {
+    assertEquals(Map.of("E-A", 334, "E-B", 333, "S-C", 333, "S-D", 0),
+        WeeklyApprovalPercentages.roundToTenths(
+            Map.of("E-A", 1, "E-B", 1, "S-C", 1, "S-D", 0)));
+  }
+
+  /** Authorities with no approvals have zero shares. */
+  @Test
+  public void weeklySharesAreZeroWhenThereAreNoApprovals() {
+    assertEquals(Map.of("E-CFC", 0, "E-GSC", 0),
+        WeeklyApprovalPercentages.roundToTenths(Map.of("E-CFC", 0, "E-GSC", 0)));
   }
 
   /**

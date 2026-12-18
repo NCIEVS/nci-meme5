@@ -16,6 +16,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import jakarta.persistence.Query;
 
@@ -139,11 +140,9 @@ public class DailyEditingReport extends AbstractReportAlgorithm {
       final List<MolecularAction> actions = query.getResultList();
       // int[] - total, approvals, rels, stys, splits, merges
       final Map<String, int[]> actionStats = new HashMap<>();
-      actionStats.put("APPROVE", new int[] {
-          0, 0, 0, 0, 0, 0, 0
-      });
       final Map<String, Set<Long>> conceptStats = new HashMap<>();
-      conceptStats.put("APPROVE", new HashSet<>());
+      final Set<Long> approvedConcepts = new HashSet<>();
+      int approvalCt = 0;
       int actionCt = 0;
       for (final MolecularAction action : actions) {
         final String editor = action.getLastModifiedBy();
@@ -169,8 +168,8 @@ public class DailyEditingReport extends AbstractReportAlgorithm {
         // Approval stats[1]
         if (action.getName().equals("APPROVE")) {
           actionStats.get(editor)[1]++;
-          actionStats.get("APPROVE")[1]++;
-          conceptStats.get("APPROVE").add(action.getComponentId());
+          approvalCt++;
+          approvedConcepts.add(action.getComponentId());
         }
 
         // Rels stats[2]
@@ -233,9 +232,8 @@ public class DailyEditingReport extends AbstractReportAlgorithm {
       report.append("Time now: " + generatedAt).append("\n");
       report.append("\n");
       report.append("Concepts Approved " + periodLabel + ": "
-          + actionStats.get("APPROVE")[1]).append("\n");
-      report.append(
-          "                  Distinct: " + conceptStats.get("APPROVE").size())
+          + approvalCt).append("\n");
+      report.append("                  Distinct: " + approvedConcepts.size())
           .append("\n");
       report.append("Number of actions " + periodLabel + ": " + actionCt)
           .append("\n\n");
@@ -245,25 +243,34 @@ public class DailyEditingReport extends AbstractReportAlgorithm {
           "authority shows approvals done in the interface while the S-{initials}\n");
       report.append(
           "authority counts batch or stamping approvals.  The percentages show\n");
-      report.append("the proportion of each, by editor.\n");
+      report.append(weekly
+          ? "each authority's share of all approval actions this week.\n"
+          : "the proportion of each, by editor.\n");
       report.append("\n");
       report.append(
           "Authority  Actions  Concepts Approved  Rels Inserted  STYs Inserted  Splits  Merges\n");
       report.append(
           "---------  -------  -----------------  -------------  -------------  ------  ------\n");
-      for (final String editor : actionStats.keySet()) {
-        // Skip the special "APPROVE" count
-        if (editor.equals("APPROVE")) {
-          continue;
+      final Map<String, Integer> weeklyApprovalTenths = weekly
+          ? WeeklyApprovalPercentages.roundToTenths(actionStats.entrySet()
+              .stream().collect(Collectors.toMap(Map.Entry::getKey,
+                  entry -> entry.getValue()[1])))
+          : Map.of();
+      for (final Map.Entry<String, int[]> entry : actionStats.entrySet()) {
+        final String editor = entry.getKey();
+        final int[] stats = entry.getValue();
+        final String approvals;
+        if (weekly) {
+          final String share = String.format(Locale.ROOT, "(%.1f%%)",
+              weeklyApprovalTenths.get(editor) / 10.0);
+          approvals = String.format("%8d %8s", stats[1], share);
+        } else {
+          final int rate = (int) (stats[1] * 100.0
+              / conceptStats.get(editor).size());
+          approvals = String.format("%10d %6s", stats[1], "(" + rate + "%)");
         }
-        final int[] stats = actionStats.get(editor);
-        report
-            .append(
-                String.format("%9s  %7d  %10d %6s  %13d  %12d  %7d  %6d\n",
-                    editor, stats[0], stats[1],
-                    "(" + (int) (stats[1] * 100.0
-                        / conceptStats.get(editor).size()) + "%)",
-                    stats[2], stats[3], stats[4], stats[5]));
+        report.append(String.format("%9s  %7d  %s  %13d  %12d  %7d  %6d\n",
+            editor, stats[0], approvals, stats[2], stats[3], stats[4], stats[5]));
       }
 
       report.append("--------------------------------------------\n");
