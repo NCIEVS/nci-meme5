@@ -181,7 +181,7 @@ Implemented files:
 - `.github/workflows/trivy-scan.yml`
   - runs on pull requests to the configured migration branches and `develop`
   - allows manual `workflow_dispatch` runs
-  - installs Java 17 and Trivy on the runner
+  - installs Java 25 and Trivy on the runner
   - generates the temporary Gradle lockfile
   - runs Trivy's vulnerability scanner with HIGH and CRITICAL severity filtering
   - publishes a readable failure summary of vulnerable packages
@@ -193,9 +193,16 @@ Dependency cleanup completed:
 - `commons-io` upgraded from `2.8.0` to `2.16.1`
 - `commons-vfs2` upgraded from `2.0` to `2.10.0`
 - `plexus-utils` made explicit and forced to `3.6.1`
-- `tomcat.version` temporarily overridden to `10.1.60` until Spring Boot
-  3.5.x manages Tomcat `10.1.60` or newer; this includes the fixes for the
-  Tomcat findings reported against `10.1.55`
+- `tomcat.version` temporarily overridden to `11.0.30` until Spring Boot
+  manages that release or newer. The Java 25 / Boot 4.1 upgrade uses Tomcat
+  11; retaining Boot 4.1.1's `11.0.24` default reintroduces the findings
+  reported by PR #29's Trivy check. The Java 17 / Boot 3.5 baseline previously
+  used a `10.1.60` override.
+- Guava upgraded to `33.7.2-jre` for CVE-2026-102554 and forced across all
+  project configurations. This covers both the application's former
+  `31.1-jre` dependency and Checkstyle's `33.5.0-jre` dependency; upgrading
+  only the application declaration leaves the analysis-tool finding in the
+  temporary lockfile scanned by CI.
 - MySQL Connector/J moved from legacy `mysql:mysql-connector-java:8.0.17`
   to `com.mysql:mysql-connector-j:9.7.0`
 - default MySQL JDBC driver class updated to `com.mysql.cj.jdbc.Driver`
