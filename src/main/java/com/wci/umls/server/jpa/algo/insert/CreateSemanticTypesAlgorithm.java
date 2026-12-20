@@ -25,11 +25,9 @@ import jakarta.xml.bind.DatatypeConverter;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.StringUtils;
 
-import com.wci.umls.server.model.algo.AlgorithmParameter;
 import com.wci.umls.server.model.algo.ValidationResult;
 import com.wci.umls.server.helpers.ConfigUtility;
 import com.wci.umls.server.helpers.LocalException;
-import com.wci.umls.server.jpa.model.AlgorithmParameterJpa;
 import com.wci.umls.server.jpa.model.ValidationResultJpa;
 import com.wci.umls.server.jpa.algo.AbstractInsertMaintReleaseAlgorithm;
 
@@ -39,9 +37,6 @@ import com.wci.umls.server.jpa.algo.AbstractInsertMaintReleaseAlgorithm;
  * of the recipe. This algorithm replaces the perl scripts.
  */
 public class CreateSemanticTypesAlgorithm extends AbstractInsertMaintReleaseAlgorithm {
-
-	// Each step selects one terminology within the insertion.
-	private String terminology;
 
 	/**
 	 * Instantiates an empty {@link CreateSemanticTypesAlgorithm}.
@@ -65,12 +60,12 @@ public class CreateSemanticTypesAlgorithm extends AbstractInsertMaintReleaseAlgo
 			throw new Exception("Create semantic types requires a project to be set");
 		}
 
-		if (getProcess() == null || StringUtils.isBlank(getProcess().getVersion())) {
-			throw new LocalException("Set Version in Process Details before creating semantic types.");
+		if (getProcess() == null || StringUtils.isBlank(getProcess().getTerminology())) {
+			throw new LocalException("Set Terminology in Process Details before creating semantic types.");
 		}
 
-		if (StringUtils.isBlank(terminology)) {
-			throw new LocalException("Create semantic types requires a terminology");
+		if (StringUtils.isBlank(getProcess().getVersion())) {
+			throw new LocalException("Set Version in Process Details before creating semantic types.");
 		}
 
 		// Check the input directory
@@ -123,34 +118,23 @@ public class CreateSemanticTypesAlgorithm extends AbstractInsertMaintReleaseAlgo
 
 	/* see superclass */
 	@Override
-	public void checkProperties(Properties p) throws Exception {
-
-		checkRequiredProperties(new String[] { "terminology" }, p);
+	public void checkProperties(Properties p) {
+		// No step parameters are required.
 	}
 
 	/* see superclass */
 	@Override
-	public void setProperties(Properties p) throws Exception {
-		terminology = p.getProperty("terminology");
-	}
-
-	/* see superclass */
-	@Override
-	public List<AlgorithmParameter> getParameters() throws Exception {
-		final List<AlgorithmParameter> params = super.getParameters();
-		params.add(new AlgorithmParameterJpa("Terminology", "terminology",
-				"Create semantic types for this terminology using the version from Process Details.",
-				"e.g. SNOMEDCT_US", 200, AlgorithmParameter.Type.STRING, ""));
-		return params;
+	public void setProperties(Properties p) {
+		// Ignore terminology and version saved by older process configurations.
 	}
 
 	@Override
 	public String getDescription() {
-		return "Creates semantic types for the selected terminology using the process version.";
+		return "Creates semantic types using the terminology and version from Process Details.";
 	}
 
 	public void processSTYs() throws Exception {
-		final String source = terminology + "_" + getProcess().getVersion();
+		final String source = getProcess().getTerminology() + "_" + getProcess().getVersion();
 		String ptree, psaid;
 		String tty, sdui, rel;
 		int aid = 0;
