@@ -11,10 +11,10 @@ import com.wci.umls.server.model.algo.AlgorithmParameter;
 import com.wci.umls.server.model.algo.ValidationResult;
 import com.wci.umls.server.jpa.model.ValidationResultJpa;
 import com.wci.umls.server.jpa.algo.AbstractInsertMaintReleaseAlgorithm;
+import com.wci.umls.server.jpa.algo.InsertionEmail;
 
 /**
- * Implementation of an algorithm to clear information after an insertion is
- * finished.
+ * Clears insertion state and notifies the team when the insertion is complete.
  */
 public class PostInsertionAlgorithm
     extends AbstractInsertMaintReleaseAlgorithm {
@@ -71,6 +71,8 @@ public class PostInsertionAlgorithm
     // by lead
     getProject().setAutomationsEnabled(true);
 
+    sendInsertionEmail(InsertionEmail.COMPLETE, null);
+
     logInfo("Finished " + getName());
   }
 
@@ -109,6 +111,6 @@ public class PostInsertionAlgorithm
 
   @Override
   public String getDescription() {
-    return "Clears information after an insertion is finished.";
+    return "Clears insertion state and sends the completion email.";
   }
 }

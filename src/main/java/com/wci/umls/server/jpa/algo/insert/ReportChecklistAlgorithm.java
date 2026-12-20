@@ -90,10 +90,9 @@ public class ReportChecklistAlgorithm
       final String insertionEnvironment = getInsertionEnvironment(server);
       final String insertionType = getInsertionType(insertionEnvironment);
 
-      out.println("The " + insertionType + " insertion of "
+      out.println("Checklist counts for the " + insertionType + " insertion of "
           + getProcess().getTerminology() + "_" + getProcess().getVersion()
-          + " is complete on " + insertionEnvironment
-          + ". The counts are as follows:");
+          + " on " + insertionEnvironment + ".");
       out.println("");
       
       // Get all terminologies referenced in the sources.src file

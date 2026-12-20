@@ -23,10 +23,12 @@ import java.util.UUID;
 import jakarta.xml.bind.DatatypeConverter;
 
 import org.apache.commons.io.FileUtils;
+import org.apache.commons.lang3.StringUtils;
 
 import com.wci.umls.server.model.algo.AlgorithmParameter;
 import com.wci.umls.server.model.algo.ValidationResult;
 import com.wci.umls.server.helpers.ConfigUtility;
+import com.wci.umls.server.helpers.LocalException;
 import com.wci.umls.server.jpa.model.AlgorithmParameterJpa;
 import com.wci.umls.server.jpa.model.ValidationResultJpa;
 import com.wci.umls.server.jpa.algo.AbstractInsertMaintReleaseAlgorithm;
@@ -38,9 +40,8 @@ import com.wci.umls.server.jpa.algo.AbstractInsertMaintReleaseAlgorithm;
  */
 public class CreateSemanticTypesAlgorithm extends AbstractInsertMaintReleaseAlgorithm {
 
-	// currently, algorithm will address one terminology at a time - indicate here
-	private String terminology = null;
-	private String version = null;
+	// Each step selects one terminology within the insertion.
+	private String terminology;
 
 	/**
 	 * Instantiates an empty {@link CreateSemanticTypesAlgorithm}.
@@ -64,28 +65,28 @@ public class CreateSemanticTypesAlgorithm extends AbstractInsertMaintReleaseAlgo
 			throw new Exception("Create semantic types requires a project to be set");
 		}
 
-			// Check the input directory
-			setSrcDirFileFromProcessInputPath();
+		if (getProcess() == null || StringUtils.isBlank(getProcess().getVersion())) {
+			throw new LocalException("Set Version in Process Details before creating semantic types.");
+		}
 
-			// check the inversion src folder
-			File inversionSrcFolder = ConfigUtility.resolvePathUnderDirectory(
-					getSrcDirFile().getParentFile(), "inversion source directory", "src");
-			if (!inversionSrcFolder.exists()) {
-				throw new Exception("Inversion src folder must exist.");
-			}
+		if (StringUtils.isBlank(terminology)) {
+			throw new LocalException("Create semantic types requires a terminology");
+		}
 
-			File file = ConfigUtility.resolveFileUnderDirectory(inversionSrcFolder,
-					"attributes.src", "inversion source file");
+		// Check the input directory
+		setSrcDirFileFromProcessInputPath();
+
+		// Check the inversion src folder
+		File inversionSrcFolder = ConfigUtility.resolvePathUnderDirectory(
+				getSrcDirFile().getParentFile(), "inversion source directory", "src");
+		if (!inversionSrcFolder.exists()) {
+			throw new Exception("Inversion src folder must exist.");
+		}
+
+		File file = ConfigUtility.resolveFileUnderDirectory(inversionSrcFolder,
+				"attributes.src", "inversion source file");
 		if (!file.exists()) {
 			throw new Exception("Inversion src folder must contain attributes.src .");
-		}
-
-		if (terminology == null) {
-			throw new Exception("Create semantic types requires a terminology");
-		}
-
-		if (version == null) {
-			throw new Exception("Create semantic types requires a version");
 		}
 
 		return validationResult;
@@ -124,43 +125,32 @@ public class CreateSemanticTypesAlgorithm extends AbstractInsertMaintReleaseAlgo
 	@Override
 	public void checkProperties(Properties p) throws Exception {
 
-		checkRequiredProperties(new String[] { "terminology", "version" }, p);
+		checkRequiredProperties(new String[] { "terminology" }, p);
 	}
 
 	/* see superclass */
 	@Override
 	public void setProperties(Properties p) throws Exception {
-		if (p.getProperty("terminology") != null) {
-			terminology = String.valueOf(p.getProperty("terminology"));
-		}
-		if (p.getProperty("version") != null) {
-			version = String.valueOf(p.getProperty("version"));
-		}
+		terminology = p.getProperty("terminology");
 	}
 
 	/* see superclass */
 	@Override
 	public List<AlgorithmParameter> getParameters() throws Exception {
 		final List<AlgorithmParameter> params = super.getParameters();
-		AlgorithmParameter param = new AlgorithmParameterJpa("Terminology", "terminology",
-				"Semantic types for this terminology will be created.", "e.g. SNOMEDCT_US", 200,
-				AlgorithmParameter.Type.STRING, "");
-		params.add(param);
-
-		// Version
-		param = new AlgorithmParameterJpa("Version", "version", "The version of the terminology", "e.g. 2017_06D", 40,
-				AlgorithmParameter.Type.STRING, "");
-		params.add(param);
-
+		params.add(new AlgorithmParameterJpa("Terminology", "terminology",
+				"Create semantic types for this terminology using the version from Process Details.",
+				"e.g. SNOMEDCT_US", 200, AlgorithmParameter.Type.STRING, ""));
 		return params;
 	}
 
 	@Override
 	public String getDescription() {
-		return "Semantic Types will be created for the given terminology/version";
+		return "Creates semantic types for the selected terminology using the process version.";
 	}
 
 	public void processSTYs() throws Exception {
+		final String source = terminology + "_" + getProcess().getVersion();
 		String ptree, psaid;
 		String tty, sdui, rel;
 		int aid = 0;
@@ -223,7 +213,7 @@ public class CreateSemanticTypesAlgorithm extends AbstractInsertMaintReleaseAlgo
 			String line;
 			while ((line = in.readLine()) != null) {
 				String[] parts = line.split("\\|");
-				if (!parts[1].equals(terminology + "_" + version)) {
+				if (!parts[1].equals(source)) {
 					continue;
 				}
 				String said = parts[0];
@@ -366,7 +356,7 @@ public class CreateSemanticTypesAlgorithm extends AbstractInsertMaintReleaseAlgo
 					for (String said : sortedSaids) {
 						for (String sty : said2stys.get(said)) {
 							out.write(said + "|" + sty + "\n");
-							attAppender(pw, ++aid, said, sty);
+							attAppender(pw, ++aid, said, sty, source);
 						}
 					}
 
@@ -420,12 +410,13 @@ public class CreateSemanticTypesAlgorithm extends AbstractInsertMaintReleaseAlgo
 		}
 	}
 
-	private void attAppender(PrintWriter pw, int aid, String said, String sty) throws Exception {
+	private void attAppender(PrintWriter pw, int aid, String said, String sty,
+			String source) throws Exception {
 		MessageDigest md = MessageDigest.getInstance("MD5");
 		md.update(sty.getBytes(StandardCharsets.UTF_8));
 		byte[] digest = md.digest();
 		String myHash = DatatypeConverter.printHexBinary(digest).toLowerCase();
-		pw.println(aid + "|" + said + "|C|SEMANTIC_TYPE|" + sty + "|E-" + terminology + "_" + version
+		pw.println(aid + "|" + said + "|C|SEMANTIC_TYPE|" + sty + "|E-" + source
 				+ "|N|Y|N|N|SRC_ATOM_ID|||" + myHash + "|");
 	}
 }

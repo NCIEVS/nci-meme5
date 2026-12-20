@@ -5,6 +5,7 @@ package com.wci.umls.server.jpa.algo;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.net.InetAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -36,6 +37,8 @@ import com.wci.umls.server.jpa.model.content.ConceptJpa;
 import com.wci.umls.server.jpa.model.content.DefinitionJpa;
 import com.wci.umls.server.jpa.model.content.DescriptorJpa;
 import com.wci.umls.server.jpa.model.meta.TerminologyJpa;
+import com.wci.umls.server.model.algo.ProcessExecution;
+import com.wci.umls.server.model.algo.User;
 import com.wci.umls.server.model.content.Atom;
 import com.wci.umls.server.model.content.Attribute;
 import com.wci.umls.server.model.content.Code;
@@ -60,6 +63,9 @@ import com.wci.umls.server.services.handlers.SearchHandler;
  */
 public abstract class AbstractInsertMaintReleaseAlgorithm
     extends AbstractAlgorithm {
+
+  /** The process user name execution info field. */
+  public static final String PROCESS_USER_NAME_FIELD = "processUserName";
 
   /** The insertion notification recipients property. */
   protected static final String INSERTION_NOTIFICATION_RECIPIENTS =
@@ -151,6 +157,65 @@ public abstract class AbstractInsertMaintReleaseAlgorithm
       return config.getProperty("mail.smtp.from");
     }
     return config.getProperty("mail.smtp.user");
+  }
+
+  /**
+   * Sends the insertion status to the same recipients at both ends of the run.
+   *
+   * @param email the insertion status to announce
+   * @param estimatedCompletion the estimate for the start email only
+   * @throws Exception if the notification cannot be sent
+   */
+  protected void sendInsertionEmail(final InsertionEmail email,
+    final String estimatedCompletion) throws Exception {
+
+    final Properties config = PropertyUtility.getProperties();
+    final String recipients = getInsertionNotificationRecipients(config);
+    final String skipReason = email.skipReason(config, recipients);
+    if (skipReason != null) {
+      logInfo(skipReason);
+      return;
+    }
+
+    final ProcessExecution process = getProcess();
+    final String name = process.getTerminology() + "_" + process.getVersion();
+    final String environment =
+        getInsertionEnvironment(InetAddress.getLocalHost().getHostName());
+    final String type = getInsertionType(environment);
+    final String subject = email.subject(name, environment, type);
+    final String body = email.body(name, environment, type, estimatedCompletion,
+        getInsertionEmailSignature(process));
+
+    ConfigUtility.sendEmail(subject, getMailFrom(config), recipients, body, config);
+    logInfo(" Sent " + email.label + " email to " + recipients);
+  }
+
+  /**
+   * Returns the process executor signature for the email.
+   *
+   * @param processExecution the process execution
+   * @return the email signature
+   */
+  private String getInsertionEmailSignature(final ProcessExecution processExecution)
+    throws Exception {
+
+    final String processUserName =
+        processExecution.getExecutionInfo().get(PROCESS_USER_NAME_FIELD);
+
+    final String userName;
+    if (StringUtils.isNotBlank(processUserName)) {
+      userName = processUserName;
+    } else if (StringUtils.isNotBlank(getLastModifiedBy())) {
+      userName = getLastModifiedBy();
+    } else if (StringUtils.isNotBlank(processExecution.getLastModifiedBy())) {
+      userName = processExecution.getLastModifiedBy();
+    } else {
+      return "";
+    }
+
+    final User user = getUser(userName);
+    return user != null && StringUtils.isNotBlank(user.getName())
+        ? user.getName() : userName;
   }
 
   /**
